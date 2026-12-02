@@ -5,6 +5,13 @@
       <span class="sidebar-panel-header-title flex-1">
         {{ titlebar }}<template v-if="placeCount > 0"> ({{ placeCount.toLocaleString() }})</template>
       </span>
+      <TButton
+        :icon="IconMapDefault"
+        :tooltip="$t('sidebar.map')"
+        :selected="isMapMode"
+        buttonSize="small"
+        @click="emit('set-map-view', !isMapMode)"
+      />
       <SortMenuButton v-model="config.settings.locationSort" kind="category" />
     </div>
 
@@ -124,8 +131,9 @@ import { getLocationInfo } from '@/common/api';
 import { useLibraryChangeRefresh } from '@/composables/useLibraryChangeRefresh';
 import { SIDEBAR } from '@/common/constants';
 import { getCountryName } from '@/common/utils';
-import { IconLocation, IconRight, IconSearch, IconClose } from '@/common/icons';
+import { IconLocation, IconRight, IconSearch, IconClose, IconMapDefault } from '@/common/icons';
 import SortMenuButton from './SortMenuButton.vue';
+import TButton from './TButton.vue';
 import { buildCountryChildren } from '@/common/locationTree.js';
 
 const props = defineProps({
@@ -134,6 +142,9 @@ const props = defineProps({
     required: true
   }
 });
+
+const emit = defineEmits(['set-map-view']);
+const isMapMode = computed(() => config.settings.grid.viewMode === 'map');
 
 const { locale, messages } = useI18n(); // get locale for country name translation
 const localeMsg = computed(() => messages.value[locale.value] as any);

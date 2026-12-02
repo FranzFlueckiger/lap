@@ -9,6 +9,10 @@ const UPDATE_CHECK_KEY = 'lap_last_update_check';
 const UPDATE_RELEASE_NOTE_KEY = 'lap_update_release_note_version';
 const UPDATE_CHECK_TIMEOUT_MS = 8_000;
 
+// Custom builds are updated by rebuilding from the custom branch. The official
+// updater would replace them with upstream binaries and drop local features.
+export const isCustomBuild = import.meta.env.VITE_LAP_CUSTOM === '1';
+
 function extractRawErrorMessage(error: unknown) {
   if (typeof error === 'string') return error.trim();
   if (error && typeof error === 'object' && 'message' in error && typeof (error as any).message === 'string') {
@@ -191,7 +195,7 @@ export function useAppUpdater(localeMsg: Ref<any>, options: AppUpdaterOptions = 
   }
 
   async function checkForUpdates(manual = false) {
-    if (isCheckingUpdate.value || isInstallingUpdate.value) return;
+    if (isCustomBuild || isCheckingUpdate.value || isInstallingUpdate.value) return;
 
     if (!manual) {
       const lastCheck = localStorage.getItem(UPDATE_CHECK_KEY);
@@ -242,7 +246,7 @@ export function useAppUpdater(localeMsg: Ref<any>, options: AppUpdaterOptions = 
   }
 
   async function installAvailableUpdate() {
-    if (isInstallingUpdate.value) return;
+    if (isCustomBuild || isInstallingUpdate.value) return;
 
     if (isUpdateReadyToRestart.value) {
       try {

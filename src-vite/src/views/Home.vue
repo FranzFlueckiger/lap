@@ -86,7 +86,7 @@
             </ContextMenu>
             <div class="flex-1"></div>
             <button
-              v-if="updateAvailable || isInstallingUpdate || isUpdateReadyToRestart || isReleaseNoteVisible"
+              v-if="!isCustomBuild && (updateAvailable || isInstallingUpdate || isUpdateReadyToRestart || isReleaseNoteVisible)"
               class="badge badge-sm border-0 px-2 py-2 font-medium transition-colors shrink-0"
               :class="isUpdateActionEnabled ? 'badge-primary cursor-pointer' : 'badge-neutral/60 cursor-default'"
               :disabled="isInstallingUpdate"
@@ -117,6 +117,7 @@
                 :is="activeSidebarButton.component"
                 :titlebar="activeSidebarButton.text"
                 v-bind="activeSidebarButton.props || {}"
+                @set-map-view="contentRef?.setLocationMapView?.($event)"
               />
             </div>
             <div
@@ -190,7 +191,7 @@ import { getName } from '@tauri-apps/api/app';
 import { invoke } from '@tauri-apps/api/core';
 import { applyAlbumAccess, recheckOfflineAlbums } from '@/common/albumRecovery';
 import { config, libConfig } from '@/common/config';
-import { useAppUpdater } from '@/common/updater';
+import { isCustomBuild, useAppUpdater } from '@/common/updater';
 import { useUIStore } from '@/stores/uiStore';
 import { isWin, isMac, isLinux, SCALE_VALUES } from '@/common/utils';
 import { matchesShortcut, ShortcutPlatform } from '@/common/shortcuts';

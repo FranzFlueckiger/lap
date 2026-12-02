@@ -3749,34 +3749,37 @@ const contentCountIsAuthoritative = ref(false);
 const dedupSourceVersion = ref(0);
 
 // Store current query params for virtual scrolling
-const currentQueryParams = ref({
-  searchFileType: 0,
-  sortType: 0,
-  sortOrder: 0,
-  randomSeed: 0,
-  searchFileName: "",
-  searchAllSubfolders: "",
-  searchFolder: "",
-  startDate: 0,
-  endDate: 0,
-  calendarSort: 0,
-  folderSort: 0,
-  categorySort: 0,
-  make: "",
-  model: "",
-  lensMake: "",
-  lensModel: "",
-  locationCc: null,
-  locationDepth: 0,
-  locationAdmin1: "",
-  locationName: "",
-  isFavorite: false,
-  rating: -1,
-  cullingFlag: -1,
-  tagId: 0,
-  tagFilter: null as { ids: number[]; any: boolean } | null,
-  personId: 0,
-});
+function createDefaultQueryParams() {
+  return {
+    searchFileType: 0,
+    sortType: 0,
+    sortOrder: 0,
+    randomSeed: 0,
+    searchFileName: "",
+    searchAllSubfolders: "",
+    searchFolder: "",
+    startDate: 0,
+    endDate: 0,
+    calendarSort: 0,
+    folderSort: 0,
+    categorySort: 0,
+    make: "",
+    model: "",
+    lensMake: "",
+    lensModel: "",
+    locationCc: null,
+    locationDepth: 0,
+    locationAdmin1: "",
+    locationName: "",
+    isFavorite: false,
+    rating: -1,
+    cullingFlag: -1,
+    tagId: 0,
+    tagFilter: null as { ids: number[]; any: boolean } | null,
+    personId: 0,
+  };
+}
+const currentQueryParams = ref(createDefaultQueryParams());
 const currentQuerySource = ref<'query' | 'smart' | 'collection' | 'search'>('query');
 const isMapView = computed(() => config.settings.grid.viewMode === 'map');
 const isGridLayoutView = computed(() => config.settings.grid.viewMode === 'grid');
@@ -3797,6 +3800,19 @@ const dedupSmartFileIds = ref<number[] | null>(null);
 watch(isMapView, (active) => {
   if (active) mapViewMounted.value = true;
 });
+
+// Locations uses the main photo map automatically. Remember the layout that
+// was active before the automatic switch so leaving Locations restores it.
+let locationAutoMapPreviousMode: string | null = null;
+let applyingLocationMapMode = false;
+
+function resetMapQueryToAll() {
+  currentQuerySource.value = 'query';
+  currentSmartQueryParams.value = null;
+  currentCollectionId.value = null;
+  currentSearchFileIds.value = [];
+  currentQueryParams.value = createDefaultQueryParams();
+}
 
 function passesAlbumFilters(file: any) {
   // Direct ID lookups also carry visibility computed from the owning album.
@@ -7103,6 +7119,10 @@ function toggleMapView() {
   }
   // Map is a select-only view: clicking it when already active is a no-op.
   if (isMapView.value) return;
+  if (config.main.sidebarIndex === SIDEBAR.LOCATION
+    && libConfig.location.cc === null && libConfig.location.admin1 === null) {
+    resetMapQueryToAll();
+  }
   if (selectMode.value) handleSelectMode(false);
   config.settings.grid.viewMode = 'map';
 }
@@ -10939,6 +10959,74 @@ watch(isMapView, (active) => {
   if (selectMode.value) handleSelectMode(false);
 });
 
+function applyLocationMapMode() {
+  const inLocations = config.main.sidebarIndex === SIDEBAR.LOCATION;
+  const hasLocationSelection = libConfig.location.cc !== null || libConfig.location.admin1 !== null;
+
+  if (inLocations && hasLocationSelection) {
+    if (config.settings.grid.viewMode !== 'map') {
+      if (locationAutoMapPreviousMode === null) {
+        locationAutoMapPreviousMode = config.settings.grid.viewMode;
+      }
+      if (showQuickView.value) closeQuickPreview();
+      if (selectMode.value) handleSelectMode(false);
+      applyingLocationMapMode = true;
+      config.settings.grid.viewMode = 'map';
+      applyingLocationMapMode = false;
+    }
+    return;
+  }
+
+  if (!inLocations && locationAutoMapPreviousMode !== null) {
+    const previousMode = locationAutoMapPreviousMode;
+    locationAutoMapPreviousMode = null;
+    if (config.settings.grid.viewMode === 'map') {
+      applyingLocationMapMode = true;
+      config.settings.grid.viewMode = previousMode;
+      applyingLocationMapMode = false;
+    }
+  }
+}
+
+// Switching to Locations (or choosing a place there) always opens the map.
+watch(
+  () => [config.main.sidebarIndex, libConfig.location.cc, libConfig.location.admin1, libConfig.location.name],
+  () => applyLocationMapMode(),
+  { immediate: true },
+);
+
+// A manual layout change inside Locations cancels the automatic restore.
+// Keep this synchronous so the guard sees our own view-mode assignment.
+watch(() => config.settings.grid.viewMode, () => {
+  if (applyingLocationMapMode) return;
+  if (config.main.sidebarIndex === SIDEBAR.LOCATION) locationAutoMapPreviousMode = null;
+}, { flush: 'sync' });
+
+function setLocationMapView(enabled: boolean) {
+  if (enabled) {
+    if (config.main.sidebarIndex === SIDEBAR.LOCATION
+      && libConfig.location.cc === null && libConfig.location.admin1 === null) {
+      resetMapQueryToAll();
+    }
+    if (config.settings.grid.viewMode !== 'map') {
+      if (showQuickView.value) closeQuickPreview();
+      if (selectMode.value) handleSelectMode(false);
+      locationAutoMapPreviousMode = null;
+      applyingLocationMapMode = true;
+      config.settings.grid.viewMode = 'map';
+      applyingLocationMapMode = false;
+    }
+    return;
+  }
+
+  if (config.settings.grid.viewMode === 'map') {
+    locationAutoMapPreviousMode = null;
+    applyingLocationMapMode = true;
+    config.settings.grid.viewMode = 'grid';
+    applyingLocationMapMode = false;
+  }
+}
+
 const handleInfoNavigateFolder = (folderPath: string) => {
   const targetFile = fileList.value[selectedItemIndex.value];
   if (!folderPath || !targetFile?.album_id) return;
@@ -12061,6 +12149,7 @@ defineExpose({
   focusContent: activateContentPane,
   refreshCenteredGridLayout: refreshGridLayoutPreservingScroll,
   selectAll: selectAllInCurrentList,
+  setLocationMapView,
 });
 
 let browserBaselineRequest = 0;

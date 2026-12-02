@@ -9464,6 +9464,29 @@ pub struct PersonPageRefreshSummary {
     pub selected_person_id: Option<i64>,
 }
 
+/// ORDER BY clause for the paginated People sidebar.
+/// Name sorts keep named people alphabetically first; unnamed people are moved
+/// to the end and ordered by their visible find count, most frequent first.
+fn person_order_clause(sort: i64) -> String {
+    let unnamed = "p.name IS NULL OR TRIM(p.name) = ''";
+    let named_first = format!("CASE WHEN {unnamed} THEN 1 ELSE 0 END ASC");
+    let unnamed_finds_desc =
+        format!("CASE WHEN {unnamed} THEN COUNT(DISTINCT a.id) ELSE 0 END DESC");
+    let name_asc = format!(
+        "{named_first}, {unnamed_finds_desc}, rtrim(COALESCE(p.name, ''), '0123456789') COLLATE NOCASE ASC, CAST(substr(COALESCE(p.name, ''), length(rtrim(COALESCE(p.name, ''), '0123456789')) + 1) AS INTEGER) ASC, p.name ASC, p.id ASC"
+    );
+    let name_desc = format!(
+        "{named_first}, {unnamed_finds_desc}, rtrim(COALESCE(p.name, ''), '0123456789') COLLATE NOCASE DESC, CAST(substr(COALESCE(p.name, ''), length(rtrim(COALESCE(p.name, ''), '0123456789')) + 1) AS INTEGER) DESC, p.name DESC, p.id ASC"
+    );
+
+    match sort {
+        1 => name_desc,
+        2 => "count ASC, p.name ASC, p.id ASC".to_string(),
+        3 => "count DESC, p.name ASC, p.id ASC".to_string(),
+        _ => name_asc,
+    }
+}
+
 impl Person {
     /// Get all persons with face counts and pre-stored thumbnail
     /// Optimized: single query, no runtime image processing
@@ -9611,14 +9634,7 @@ impl Person {
                 .map_err(|e| e.to_string())
             })
             .transpose()?;
-        let name_asc = "rtrim(COALESCE(p.name, ''), '0123456789') COLLATE NOCASE ASC, CAST(substr(COALESCE(p.name, ''), length(rtrim(COALESCE(p.name, ''), '0123456789')) + 1) AS INTEGER) ASC, p.name ASC, p.id ASC";
-        let name_desc = "rtrim(COALESCE(p.name, ''), '0123456789') COLLATE NOCASE DESC, CAST(substr(COALESCE(p.name, ''), length(rtrim(COALESCE(p.name, ''), '0123456789')) + 1) AS INTEGER) DESC, p.name DESC, p.id ASC";
-        let order_clause = match request.sort {
-            1 => name_desc,
-            2 => "count ASC, p.name ASC, p.id ASC",
-            3 => "count DESC, p.name ASC, p.id ASC",
-            _ => name_asc,
-        };
+        let order_clause = person_order_clause(request.sort);
         let query = format!(
             "SELECT p.id, p.name, COUNT(DISTINCT a.id) as count, p.thumbnail
              FROM persons p
@@ -12678,5 +12694,86 @@ mod scoped_image_search_tests {
                 .unwrap().collect::<Result<Vec<_>, _>>().unwrap();
             assert_eq!(ids, expected);
         }
+    }
+}
+
+#[cfg(test)]
+mod person_page_order_tests {
+    use super::*;
+
+    struct Fixture(PathBuf);
+    impl Fixture {
+        fn new() -> Self {
+            let path =
+                std::env::temp_dir().join(format!("lap-person-order-{}", uuid::Uuid::new_v4()));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            TEST_DB_PATH.with(|path| path.replace(None));
+            clear_conn_pool();
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn seed(conn: &Connection) {
+        conn.execute_batch(
+            "CREATE TABLE albums (id INTEGER PRIMARY KEY, path TEXT,
+                file_types INTEGER NOT NULL DEFAULT 7,
+                small_image_filter INTEGER NOT NULL DEFAULT 0,
+                excluded_folders TEXT NOT NULL DEFAULT '[]');
+             CREATE TABLE afolders (id INTEGER PRIMARY KEY, album_id INTEGER, path TEXT,
+                is_excluded_from_search INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE afiles (id INTEGER PRIMARY KEY, folder_id INTEGER, file_type INTEGER,
+                width INTEGER, height INTEGER, live_photo_video_id INTEGER);
+             CREATE TABLE persons (id INTEGER PRIMARY KEY, name TEXT, thumbnail BLOB);
+             CREATE TABLE faces (id INTEGER PRIMARY KEY, person_id INTEGER, file_id INTEGER);
+             INSERT INTO albums (id, path) VALUES (1, '/library');
+             INSERT INTO afolders (id, album_id, path) VALUES (1, 1, '/library');
+             INSERT INTO afiles (id, folder_id, file_type, width, height)
+                VALUES (1,1,1,1000,1000),(2,1,1,1000,1000),(3,1,1,1000,1000),
+                       (4,1,1,1000,1000),(5,1,1,1000,1000),(6,1,1,1000,1000),
+                       (7,1,1,1000,1000),(8,1,1,1000,1000),(9,1,1,1000,1000),(10,1,1,1000,1000);
+             INSERT INTO persons (id, name) VALUES (1, 'Alice'), (2, 'Bob'), (3, NULL), (4, '');
+             INSERT INTO faces (id, person_id, file_id) VALUES
+                (1,1,1), (2,2,2), (3,2,3),
+                (4,3,4), (5,3,5), (6,3,6), (7,3,7), (8,3,8),
+                (9,4,9), (10,4,10);",
+        )
+        .unwrap();
+    }
+
+    fn page_ids(sort: i64) -> Vec<i64> {
+        Person::get_page(&PersonPageRequest {
+            sort,
+            offset: 0,
+            limit: 100,
+            search: String::new(),
+            refresh_summary: None,
+        })
+        .unwrap()
+        .persons
+        .into_iter()
+        .map(|person| person.id)
+        .collect()
+    }
+
+    #[test]
+    fn unnamed_people_are_last_and_sorted_by_find_count() {
+        let fixture = Fixture::new();
+        TEST_DB_PATH.with(|path| {
+            path.replace(Some(
+                fixture.0.join("catalog.db").to_str().unwrap().to_string(),
+            ))
+        });
+        {
+            let conn = open_conn().unwrap();
+            seed(&conn);
+        }
+
+        assert_eq!(page_ids(0), vec![1, 2, 3, 4]);
+        assert_eq!(page_ids(1), vec![2, 1, 3, 4]);
     }
 }

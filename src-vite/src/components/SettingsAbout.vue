@@ -79,7 +79,7 @@
     </div>
 
     <!-- updates -->
-    <div class="w-full ui-section">
+    <div v-if="!isCustomBuild" class="w-full ui-section">
       <div class="ui-section-header">
         <span class="ui-section-title">{{ $t('settings.about.section_updates') }}</span>
       </div>
@@ -116,7 +116,7 @@
 import { computed, ref, onMounted } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { getPackageInfo, getBuildTime } from '@/common/api';
-import { useAppUpdater } from '@/common/updater';
+import { isCustomBuild, useAppUpdater } from '@/common/updater';
 import { config } from '@/common/config';
 import { IconGithub, IconLink, IconLock, IconFocus } from '@/common/icons';
 import iconLogo from '@/assets/images/icon.png';
