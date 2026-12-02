@@ -164,6 +164,7 @@
           @select-file="selectMapFile"
           @preview-file="openMapPreviewFile"
           @restored="mapTempViewState = null"
+          @show-all="clearAllFiltersAndShowAll"
         />
         <div v-if="!isMapContentVisible" ref="gridViewDiv"
           :class="[
@@ -719,7 +720,7 @@
 import ToolbarSearch from '@/components/ToolbarSearch.vue';
 import FilterPanel from '@/components/FilterPanel.vue';
 import { thumbnailSpacing, cardItemMetrics } from '@/common/thumbnailSpacing';
-import { browserFilters, passesBrowserFilters } from '@/common/browserFilters';
+import { browserFilters, passesBrowserFilters, resetBrowserFilterState } from '@/common/browserFilters';
 import { getVisibleEditableMetadataFields } from '@/common/fileInfoFields';
 import EditMetadataDialog from "@/components/EditMetadataDialog.vue";
 import { externalDragKind, updateExternalDrag, resetExternalDrag, finishExternalDrag } from '@/common/externalDrag';
@@ -3812,6 +3813,42 @@ function resetMapQueryToAll() {
   currentCollectionId.value = null;
   currentSearchFileIds.value = [];
   currentQueryParams.value = createDefaultQueryParams();
+}
+
+// Clear every sidebar/query filter and show all files, keeping the map view.
+async function clearAllFiltersAndShowAll() {
+  config.main.sidebarIndex = SIDEBAR.LIBRARY;
+  config.search.fileType = 0;
+  config.search.favoritesOnly = false;
+
+  libConfig.activePane = 'main';
+  libConfig.library.item = LIB_ITEM.ALL;
+  libConfig.library.smartId = null;
+  Object.assign(libConfig.album, { id: 0, folderId: null, folderPath: '', selected: false });
+  libConfig.smartAlbum.type = 'system';
+  libConfig.smartAlbum.id = null;
+  libConfig.rating.item = null;
+  libConfig.culling.item = 'pick';
+  Object.assign(libConfig.tag, {
+    id: null,
+    multi: false,
+    previousId: null,
+    selectedIds: [],
+    matchAny: false,
+  });
+  Object.assign(libConfig.calendar, { year: null, month: null, date: null });
+  Object.assign(libConfig.camera, { make: null, model: null, lensMake: null, lensModel: null });
+  Object.assign(libConfig.location, { cc: null, admin1: null, name: null });
+  Object.assign(libConfig.person, { id: null, name: null });
+  libConfig.search.searchText = '';
+  libConfig.collection.selectedId = null;
+  resetBrowserFilterState();
+
+  resetMapQueryToAll();
+  config.settings.grid.viewMode = 'map';
+
+  await nextTick();
+  await updateContent(true);
 }
 
 function passesAlbumFilters(file: any) {

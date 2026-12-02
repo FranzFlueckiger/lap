@@ -4952,6 +4952,30 @@ pub fn delete_person(person_id: i64) -> Result<usize, String> {
     Person::delete(person_id).map_err(|e| format!("Error while deleting person: {}", e))
 }
 
+/// merge one or more people into a target person
+#[tauri::command]
+pub fn merge_persons(target_id: i64, source_ids: Vec<i64>) -> Result<usize, String> {
+    Person::merge(target_id, &source_ids).map_err(|e| format!("Error while merging persons: {}", e))
+}
+
+/// rebuild all people from the existing faces (discards custom names/merges)
+#[tauri::command]
+pub fn recluster_faces(
+    app_handle: tauri::AppHandle,
+    state: State<t_face::FaceIndexCancellation>,
+    status_state: State<t_face::FaceIndexingStatus>,
+    progress_state: State<t_face::FaceIndexProgressState>,
+    cluster_epsilon: Option<f32>,
+) -> Result<(), String> {
+    t_face::run_face_recluster(
+        app_handle,
+        (*state).clone(),
+        (*status_state).clone(),
+        (*progress_state).clone(),
+        cluster_epsilon,
+    )
+}
+
 /// get faces for a file
 #[tauri::command]
 pub fn get_faces_for_file(file_id: i64) -> Result<Vec<t_sqlite::Face>, String> {

@@ -884,6 +884,7 @@ pub fn run_face_indexing(
         let cancel_token_cluster = cancel_token.clone();
         let total_persons = match t_cluster::cluster_faces(
             epsilon,
+            t_cluster::ClusterMode::Incremental,
             |progress| {
                 let _ = app_handle.emit(
                     "cluster_progress",
@@ -908,6 +909,105 @@ pub fn run_face_indexing(
         let cancelled_during_cluster = *cancel_token.lock().unwrap();
 
         // 5. Finished
+        let _ = app_handle.emit(
+            "face_index_finished",
+            serde_json::json!({
+                "total_faces": total_faces,
+                "total_persons": total_persons,
+                "cancelled": cancelled_during_cluster
+            }),
+        );
+        reset_status();
+    });
+
+    Ok(())
+}
+
+/// Rebuild all people from the faces that are already stored.
+///
+/// This is the destructive "Re-cluster all people" action: it does not
+/// re-detect faces, but it deletes every person, clears assignments and runs a
+/// full clustering pass, so custom names and manual merges are lost.
+pub fn run_face_recluster(
+    app_handle: AppHandle,
+    cancel_token_struct: FaceIndexCancellation,
+    status_token_struct: FaceIndexingStatus,
+    progress_token_struct: FaceIndexProgressState,
+    cluster_epsilon: Option<f32>,
+) -> Result<(), String> {
+    let cancel_token = cancel_token_struct.0.clone();
+    let status_token = status_token_struct.0.clone();
+    let progress_token = progress_token_struct.0.clone();
+    let epsilon = cluster_epsilon.unwrap_or(0.42);
+
+    {
+        let mut running = status_token.lock().unwrap();
+        if *running {
+            return Err("Face indexing is already running".to_string());
+        }
+        *running = true;
+    }
+
+    *cancel_token.lock().unwrap() = false;
+
+    {
+        let mut progress = progress_token.lock().unwrap();
+        progress.current = 0;
+        progress.total = 0;
+        progress.faces_found = 0;
+        progress.phase = "clustering".to_string();
+    }
+
+    tauri::async_runtime::spawn(async move {
+        let reset_status = || {
+            if let Ok(mut running) = status_token.lock() {
+                *running = false;
+            }
+        };
+
+        let (_, existing_faces_count) = t_sqlite::Face::get_stats().unwrap_or((0, 0));
+        let total_faces = existing_faces_count;
+
+        {
+            let mut progress = progress_token.lock().unwrap();
+            progress.phase = "clustering".to_string();
+            progress.faces_found = total_faces;
+        }
+
+        let _ = app_handle.emit(
+            "face_index_progress",
+            serde_json::json!({
+                "current": 0,
+                "total": 0,
+                "faces_found": total_faces,
+                "phase": "clustering"
+            }),
+        );
+
+        let cancel_token_cluster = cancel_token.clone();
+        let total_persons = match t_cluster::cluster_faces(
+            epsilon,
+            t_cluster::ClusterMode::Full,
+            |progress| {
+                let _ = app_handle.emit(
+                    "cluster_progress",
+                    serde_json::json!({
+                        "phase": progress.phase,
+                        "current": progress.current,
+                        "total": progress.total,
+                    }),
+                );
+            },
+            || *cancel_token_cluster.lock().unwrap(),
+        ) {
+            Ok(count) => count,
+            Err(e) => {
+                eprintln!("Re-clustering failed: {}", e);
+                0
+            }
+        };
+        let cancelled_during_cluster = *cancel_token.lock().unwrap();
+
         let _ = app_handle.emit(
             "face_index_finished",
             serde_json::json!({

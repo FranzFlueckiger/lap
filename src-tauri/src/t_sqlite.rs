@@ -9967,6 +9967,138 @@ impl Person {
         Ok(result)
     }
 
+    /// Merge one or more source persons into a target person.
+    ///
+    /// All faces assigned to the sources are reassigned to the target, the source
+    /// rows are deleted, and the target thumbnail is regenerated. If the target
+    /// has no name, the first non-empty source name is adopted.
+    /// Returns the number of faces moved (excluding faces already on the target).
+    pub fn merge(target_id: i64, source_ids: &[i64]) -> Result<usize, String> {
+        let mut sources: Vec<i64> = source_ids
+            .iter()
+            .copied()
+            .filter(|id| *id != target_id && *id > 0)
+            .collect();
+        sources.sort_unstable();
+        sources.dedup();
+
+        let conn = open_conn()?;
+
+        let target_exists: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM persons WHERE id = ?1)",
+                params![target_id],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if !target_exists {
+            return Err("Target person not found".to_string());
+        }
+
+        let target_name: Option<String> = conn
+            .query_row(
+                "SELECT name FROM persons WHERE id = ?1",
+                params![target_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+            .flatten();
+
+        let mut chosen_name = target_name.clone().filter(|name| !name.trim().is_empty());
+        if chosen_name.is_none() {
+            for source_id in &sources {
+                let source_name: Option<String> = conn
+                    .query_row(
+                        "SELECT name FROM persons WHERE id = ?1",
+                        params![source_id],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(|e| e.to_string())?
+                    .flatten();
+                if let Some(name) = source_name {
+                    if !name.trim().is_empty() {
+                        chosen_name = Some(name);
+                        break;
+                    }
+                }
+            }
+        }
+
+        if sources.is_empty() {
+            // Nothing to merge; still make sure the thumbnail is valid.
+            drop(conn);
+            let _ = Self::update_thumbnail(target_id);
+            return Ok(0);
+        }
+
+        conn.execute("BEGIN TRANSACTION", [])
+            .map_err(|e| e.to_string())?;
+
+        let mut moved = 0usize;
+        for source_id in &sources {
+            match conn.execute(
+                "UPDATE faces SET person_id = ?1 WHERE person_id = ?2",
+                params![target_id, source_id],
+            ) {
+                Ok(count) => moved += count,
+                Err(e) => {
+                    let _ = conn.execute("ROLLBACK", []);
+                    return Err(e.to_string());
+                }
+            }
+        }
+
+        for source_id in &sources {
+            if let Err(e) = conn.execute("DELETE FROM persons WHERE id = ?1", params![source_id]) {
+                let _ = conn.execute("ROLLBACK", []);
+                return Err(e.to_string());
+            }
+        }
+
+        if chosen_name.as_deref() != target_name.as_deref() {
+            if let Err(e) = conn.execute(
+                "UPDATE persons SET name = ?1 WHERE id = ?2",
+                params![chosen_name, target_id],
+            ) {
+                let _ = conn.execute("ROLLBACK", []);
+                return Err(e.to_string());
+            }
+        }
+
+        // The previous cover face may still belong to the target, but the
+        // thumbnail can change after a merge, so recompute it below.
+        if let Err(e) = conn.execute(
+            "UPDATE persons SET cover_face_id = NULL WHERE id = ?1",
+            params![target_id],
+        ) {
+            let _ = conn.execute("ROLLBACK", []);
+            return Err(e.to_string());
+        }
+
+        conn.execute("COMMIT", []).map_err(|e| e.to_string())?;
+        drop(conn);
+
+        let _ = Self::update_thumbnail(target_id);
+        Ok(moved)
+    }
+
+    /// Next free automatic "Person N" number, used when creating new clusters
+    /// without resetting the existing people.
+    pub fn next_default_number() -> Result<usize, String> {
+        let conn = open_conn()?;
+        let max_index: Option<i64> = conn
+            .query_row(
+                "SELECT MAX(CAST(SUBSTR(name, 8) AS INTEGER)) FROM persons \
+                 WHERE name GLOB 'Person [0-9]*'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(max_index.unwrap_or(0).max(0) as usize + 1)
+    }
+
     /// Create a new person (usually from face clustering)
     pub fn create(name: Option<&str>) -> Result<i64, String> {
         let conn = open_conn()?;
@@ -10102,12 +10234,14 @@ impl Face {
         Ok(faces)
     }
 
-    /// Get slim face data for clustering: (face_id, file_id, embedding_bytes)
-    /// Avoids loading full Face structs (bbox JSON, person_id, created_at) to reduce memory
-    pub fn get_all_for_clustering() -> Result<Vec<(i64, i64, Option<Vec<u8>>)>, String> {
+    /// Get slim face data for clustering: (face_id, file_id, embedding_bytes, person_id)
+    /// Avoids loading full Face structs (bbox JSON, created_at) to reduce memory.
+    /// `person_id` is used to anchor existing people during incremental clustering.
+    pub fn get_all_for_clustering() -> Result<Vec<(i64, i64, Option<Vec<u8>>, Option<i64>)>, String>
+    {
         let conn = open_conn()?;
         let mut stmt = conn
-            .prepare("SELECT id, file_id, embedding FROM faces")
+            .prepare("SELECT id, file_id, embedding, person_id FROM faces")
             .map_err(|e| e.to_string())?;
 
         let faces = stmt
@@ -10115,7 +10249,8 @@ impl Face {
                 let id: i64 = row.get(0)?;
                 let file_id: i64 = row.get(1)?;
                 let embedding: Option<Vec<u8>> = row.get(2)?;
-                Ok((id, file_id, embedding))
+                let person_id: Option<i64> = row.get(3)?;
+                Ok((id, file_id, embedding, person_id))
             })
             .map_err(|e| e.to_string())?
             .collect::<Result<Vec<_>, _>>()

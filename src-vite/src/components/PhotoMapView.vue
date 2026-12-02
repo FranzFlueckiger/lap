@@ -22,6 +22,14 @@
     <div v-if="isQueryMap && !loading" class="absolute top-2 right-2 z-500 pointer-events-none rounded-box bg-base-100/60 px-2 py-1 text-xs text-base-content/70">
       {{ points.length > 0 ? t('map.photo_count', { count: totalCount.toLocaleString() }) : t('map.no_photos_in_view') }}
     </div>
+    <button
+      v-if="isQueryMap"
+      type="button"
+      class="absolute top-14 left-2 z-500 rounded-box border border-base-content/10 bg-base-100/70 px-2 py-1 text-xs text-base-content/70 shadow hover:bg-base-100 hover:text-base-content"
+      @click="emit('show-all')"
+    >
+      {{ t('map.show_all_photos') }}
+    </button>
   </div>
 </template>
 
@@ -59,7 +67,7 @@ const props = defineProps({
   lon: { type: Number, default: 0 },
   label: { type: String, default: 'Lap' },
 })
-const emit = defineEmits(['open-cluster', 'select-file', 'preview-file', 'restored'])
+const emit = defineEmits(['open-cluster', 'select-file', 'preview-file', 'restored', 'show-all'])
 
 const { t } = useI18n()
 const uiStore = useUIStore()

@@ -80,6 +80,25 @@
       </div>
     </div>
 
+    <!-- Merge multi-select bar -->
+    <div
+      v-if="mergeSelectMode"
+      class="mx-1 mb-2 px-2 py-1 shrink-0 flex items-center gap-2 rounded-box bg-base-100/60 border border-base-content/10 text-xs"
+    >
+      <span class="flex-1 min-w-0">{{ $t('menu.person.merge_hint', { count: mergeSelection.length }) }}</span>
+      <button
+        type="button"
+        class="btn btn-xs btn-primary"
+        :disabled="mergeSelection.length < 2"
+        @click="openMergeDialogForSelection"
+      >
+        {{ $t('menu.person.merge') }}
+      </button>
+      <button type="button" class="btn btn-xs" @click="exitMergeSelectMode">
+        {{ $t('msgbox.cancel') }}
+      </button>
+    </div>
+
     <!-- Person List -->
     <div
       v-if="allPersons.length > 0"
@@ -93,9 +112,20 @@
               'sidebar-item gap-2 group',
               selectedPerson && selectedPerson.id === person.id && !isRenamingPerson ? 'sidebar-item-selected' : 'sidebar-item-hover',
             ]"
-            @click="selectPerson(person)"
+            @click="handlePersonClick(person)"
             @contextmenu.prevent.stop="(e: MouseEvent) => handlePersonContextMenu(person, e)"
           >
+            <!-- Merge multi-select checkbox -->
+            <button
+              v-if="mergeSelectMode"
+              type="button"
+              class="w-5 h-5 shrink-0 flex items-center justify-center rounded-box border"
+              :class="isPersonSelectedForMerge(person) ? 'bg-primary border-primary text-primary-content' : 'border-base-content/30 text-transparent'"
+              @click.stop="toggleMergeSelection(person)"
+            >
+              <IconChecked class="w-3.5 h-3.5" />
+            </button>
+
             <!-- Face thumbnail -->
             <div class="w-8 h-8 rounded-full overflow-hidden bg-base-300/70 ring-1 ring-base-content/5 shrink-0 flex items-center justify-center">
               <img 
@@ -190,6 +220,26 @@
     @cancel="showResetFacesMsgbox = false"
   />
 
+  <!-- Re-cluster all people confirmation -->
+  <MessageBox
+    v-if="showReclusterMsgbox"
+    :title="$t('msgbox.recluster_people.title')"
+    :message="$t('msgbox.recluster_people.content')"
+    :OkText="$t('msgbox.recluster_people.ok')"
+    :cancelText="$t('msgbox.cancel')"
+    :warningOk="true"
+    @ok="onReclusterConfirm"
+    @cancel="showReclusterMsgbox = false"
+  />
+
+  <!-- Merge people target picker -->
+  <MergePersonDialog
+    v-if="mergeDialogVisible"
+    :sources="mergeDialogSources"
+    @confirm="handleMergeConfirm"
+    @cancel="mergeDialogVisible = false"
+  />
+
   <teleport to="body">
     <transition name="fade">
       <div
@@ -208,7 +258,7 @@
 import { ref, onMounted, onUnmounted, computed, nextTick, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { config, libConfig } from '@/common/config';
-import { getPersonsPage, renamePerson, deletePerson, indexFaces, cancelFaceIndex, isFaceIndexing, listenFaceIndexProgress, listenFaceIndexFinished, listenClusterProgress, resetFaces, getFaceStats } from '@/common/api';
+import { getPersonsPage, renamePerson, deletePerson, mergePersons, reclusterFaces, indexFaces, cancelFaceIndex, isFaceIndexing, listenFaceIndexProgress, listenFaceIndexFinished, listenClusterProgress, resetFaces, getFaceStats } from '@/common/api';
 import { useLibraryChangeRefresh } from '@/composables/useLibraryChangeRefresh';
 import { SIDEBAR, PERSON_PAGE_SIZE } from '@/common/constants';
 import { 
@@ -219,11 +269,14 @@ import {
   IconUpdate,
   IconClose,
   IconSearch,
+  IconGroup,
+  IconChecked,
 } from '@/common/icons';
 
 import ContextMenu from '@/components/ContextMenu.vue';
 import MessageBox from '@/components/MessageBox.vue';
 import SortMenuButton from '@/components/SortMenuButton.vue';
+import MergePersonDialog from '@/components/MergePersonDialog.vue';
 
 const props = defineProps({
   titlebar: {
@@ -318,6 +371,24 @@ const personPanelMenuItems = computed(() => [
     action: () => clickIndexFaces(),
     disabled: isIndexing.value,
   },
+  {
+    label: localeMsg.value.menu.person.select_for_merge,
+    icon: IconChecked,
+    action: () => {
+      mergeSelectMode.value = true;
+      mergeSelection.value = [];
+    },
+    disabled: isIndexing.value || mergeSelectMode.value,
+  },
+  { label: "-", action: null },
+  {
+    label: localeMsg.value.menu.person.recluster,
+    icon: IconGroup,
+    action: () => {
+      showReclusterMsgbox.value = true;
+    },
+    disabled: isIndexing.value,
+  },
   { label: "-", action: null },
   {
     label: localeMsg.value.menu.person.reset_index,
@@ -327,9 +398,80 @@ const personPanelMenuItems = computed(() => [
   },
 ]);
 
+// merge selection / dialog state
+const mergeSelectMode = ref(false);
+const mergeSelection = ref<number[]>([]);
+const mergeDialogVisible = ref(false);
+const mergeDialogSources = ref<any[]>([]);
+
+const selectedMergePersons = computed(() =>
+  allPersons.value.filter(person => mergeSelection.value.includes(person.id))
+);
+
+function isPersonSelectedForMerge(person: any) {
+  return mergeSelection.value.includes(person.id);
+}
+
+function toggleMergeSelection(person: any) {
+  const index = mergeSelection.value.indexOf(person.id);
+  if (index >= 0) {
+    mergeSelection.value.splice(index, 1);
+  } else {
+    mergeSelection.value.push(person.id);
+  }
+}
+
+function handlePersonClick(person: any) {
+  if (mergeSelectMode.value) {
+    toggleMergeSelection(person);
+    return;
+  }
+  selectPerson(person);
+}
+
+function exitMergeSelectMode() {
+  mergeSelectMode.value = false;
+  mergeSelection.value = [];
+}
+
+function openMergeDialog(sources: any[]) {
+  const unique: any[] = [];
+  const seen = new Set<number>();
+  for (const person of sources) {
+    if (person && !seen.has(person.id)) {
+      seen.add(person.id);
+      unique.push(person);
+    }
+  }
+  if (unique.length === 0) return;
+  mergeDialogSources.value = unique;
+  mergeDialogVisible.value = true;
+}
+
+function openMergeDialogForSelection() {
+  openMergeDialog(selectedMergePersons.value);
+}
+
+async function handleMergeConfirm(targetId: number) {
+  const sources = mergeDialogSources.value.map(person => person.id);
+  mergeDialogVisible.value = false;
+  const moved = await mergePersons(targetId, sources);
+  if (moved === null) return;
+
+  if (libConfig.person && libConfig.person.id !== null && sources.includes(libConfig.person.id)) {
+    const target = allPersons.value.find(person => person.id === targetId);
+    libConfig.person.id = targetId;
+    libConfig.person.name = target?.name ?? null;
+  }
+
+  exitMergeSelectMode();
+  await loadPersons();
+}
+
 // message boxes
 const showDeletePersonMsgbox = ref(false);
 const showResetFacesMsgbox = ref(false);
+const showReclusterMsgbox = ref(false);
 
 // more menuitems
 const getMoreMenuItems = () => [
@@ -345,6 +487,13 @@ const getMoreMenuItems = () => [
         }
       });
     }
+  },
+  {
+    label: localeMsg.value.menu?.person?.merge_into || 'Merge into...',
+    icon: IconGroup,
+    action: () => {
+      if (selectedPerson.value) openMergeDialog([selectedPerson.value]);
+    },
   },
   { label: "-", action: null },
   {
@@ -544,6 +693,15 @@ async function clickDeletePerson() {
   }
 }
 
+function getClusterEpsilon(): number {
+  // Get cluster threshold from array using index
+  const face = config.settings.face;
+  const thresholdIndex = face?.clusterThresholdIndex ?? 2; // Default: Medium (index 2)
+  // Use getter for thresholds to ensure we get the latest values, even if state is old
+  const thresholds = config.faceClusterThresholds ?? [0.35, 0.45, 0.55, 0.65];
+  return thresholds[thresholdIndex] ?? 0.55;
+}
+
 // Called from title bar context menu
 async function clickIndexFaces() {
   if (isIndexing.value) {
@@ -552,18 +710,28 @@ async function clickIndexFaces() {
   
   isIndexing.value = true;
   try {
-    // Get cluster threshold from array using index
-    const face = config.settings.face;
-    const thresholdIndex = face?.clusterThresholdIndex ?? 2; // Default: Medium (index 2)
-    // Use getter for thresholds to ensure we get the latest values, even if state is old
-    const thresholds = config.faceClusterThresholds ?? [0.35, 0.45, 0.55, 0.65];
-    const clusterEpsilon = thresholds[thresholdIndex] ?? 0.55;
-    console.log('clusterEpsilon', clusterEpsilon);
+    const clusterEpsilon = getClusterEpsilon();
     await indexFaces(clusterEpsilon);
     await loadPersons();
     await checkFaceStats();
   } catch (e) {
     console.error('indexFaces error:', e);
+    isIndexing.value = false;
+  }
+}
+
+async function onReclusterConfirm() {
+  showReclusterMsgbox.value = false;
+  if (isIndexing.value) return;
+
+  isIndexing.value = true;
+  try {
+    const ok = await reclusterFaces(getClusterEpsilon());
+    if (!ok) {
+      isIndexing.value = false;
+    }
+  } catch (e) {
+    console.error('reclusterFaces error:', e);
     isIndexing.value = false;
   }
 }

@@ -751,6 +751,11 @@
     "person": {
       "index_faces": "Index faces",
       "reset_index": "Reset index",
+      "recluster": "Re-cluster all people",
+      "select_for_merge": "Select people to merge",
+      "merge": "Merge",
+      "merge_into": "Merge into...",
+      "merge_hint": "{count} selected",
       "unnamed": "Unnamed person",
       "search": "Search people"
     },
@@ -767,6 +772,13 @@
       "collection": "Collections...",
       "rotate": "Rotate view"
     }
+  },
+  "merge_person": {
+    "title": "Merge people",
+    "description": "Choose the person that should remain. {count} selected person(s) will be combined into it.",
+    "search": "Search people",
+    "source_badge": "selected",
+    "confirm": "Merge"
   },
   "msgbox": {
     "ok": "OK",
@@ -786,6 +798,11 @@
       "title": "Reset index",
       "content": "Are you sure you want to delete ALL face data? This cannot be undone.",
       "ok": "Reset"
+    },
+    "recluster_people": {
+      "title": "Re-cluster all people",
+      "content": "This rebuilds every person from the detected faces. Custom names and manual merges will be lost. Continue?",
+      "ok": "Re-cluster"
     },
     "clear_search_history": {
       "title": "Clear search history",
@@ -1222,7 +1239,8 @@
     "satellite": "Satellite",
     "photo_count": "{count} photos",
     "no_photos_in_view": "No photos",
-    "photos_in_view": "{count} photos in this area"
+    "photos_in_view": "{count} photos in this area",
+    "show_all_photos": "Show all photos"
   },
   "format": {
     "relative_time": {

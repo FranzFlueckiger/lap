@@ -3,6 +3,15 @@ use crate::t_sqlite::{Face, Person};
 use rand::seq::SliceRandom;
 use std::collections::HashMap;
 
+/// How an indexing run treats people that already exist.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ClusterMode {
+    /// Delete all people and rebuild them from every face (destructive).
+    Full,
+    /// Keep existing people and only assign faces that are not assigned yet.
+    Incremental,
+}
+
 /// Clustering progress information
 #[derive(Clone, serde::Serialize)]
 pub struct ClusterProgress {
@@ -81,6 +90,7 @@ fn insert_top_k(candidates: &mut Vec<(usize, f32)>, edge: (usize, f32), max_edge
 /// 3. Pre-parses all embeddings once to avoid allocations in inner loop
 pub fn cluster_faces<F, C>(
     threshold: f32,
+    mode: ClusterMode,
     mut progress_fn: F,
     is_cancelled_fn: C,
 ) -> Result<usize, String>
@@ -90,19 +100,27 @@ where
 {
     const K_NEIGHBORS: usize = t_common::K_NEIGHBORS;
 
-    // 1. Reset all existing assignments and delete persons
-    Face::reset_all_assignments()?;
+    // 1. A full re-cluster is destructive: remove all people and reset every
+    //    face assignment. Incremental runs keep the existing people untouched.
+    if mode == ClusterMode::Full {
+        Face::reset_all_assignments()?;
+    }
 
-    // 2. Get ALL faces for clustering — slim: (face_id, file_id, embedding_bytes)
+    // 2. Get ALL faces for clustering — slim: (face_id, file_id, embedding_bytes, person_id)
     let mut slim_faces = Face::get_all_for_clustering()?;
     let n = slim_faces.len();
     if n == 0 {
         return Ok(0);
     }
 
+    // Nothing new to assign: skip the O(n^2) graph build on incremental runs.
+    if mode == ClusterMode::Incremental && slim_faces.iter().all(|face| face.3.is_some()) {
+        return Ok(0);
+    }
+
     // 3. Pre-parse embeddings (do this once)
     let mut parsed_embeddings: Vec<Option<Vec<f32>>> = Vec::with_capacity(n);
-    for (_id, _file_id, embedding_bytes) in &mut slim_faces {
+    for (_id, _file_id, embedding_bytes, _person_id) in &mut slim_faces {
         parsed_embeddings.push(embedding_bytes.as_deref().and_then(parse_embedding));
         embedding_bytes.take();
     }
@@ -175,8 +193,38 @@ where
     drop(candidate_lists);
     drop(parsed_embeddings);
 
-    // 6. Run Chinese Whispers Algorithm
+    // 6. Run Chinese Whispers Algorithm.
+    //    In incremental mode, faces that already belong to a person are frozen
+    //    "anchors": their label never changes, but they still vote for their
+    //    neighbors. Only unassigned (newly detected) faces move.
+    let incremental = mode == ClusterMode::Incremental;
+
+    // Anchor labels live above the face-index range so they can never collide
+    // with a fresh/unassigned label.
     let mut labels: Vec<usize> = (0..n).collect();
+    let mut is_anchor: Vec<bool> = vec![false; n];
+    let mut label_to_person: HashMap<usize, i64> = HashMap::new();
+    let mut person_to_label: HashMap<i64, usize> = HashMap::new();
+
+    if incremental {
+        let mut next_anchor_label = n;
+        for (i, face) in slim_faces.iter().enumerate() {
+            if let Some(person_id) = face.3 {
+                let label = if let Some(&label) = person_to_label.get(&person_id) {
+                    label
+                } else {
+                    let label = next_anchor_label;
+                    next_anchor_label += 1;
+                    person_to_label.insert(person_id, label);
+                    label_to_person.insert(label, person_id);
+                    label
+                };
+                labels[i] = label;
+                is_anchor[i] = true;
+            }
+        }
+    }
+
     let mut order: Vec<usize> = (0..n).collect();
     let mut rng = rand::thread_rng();
     let max_iterations = 20;
@@ -198,6 +246,9 @@ where
         order.shuffle(&mut rng);
 
         for &node in &order {
+            if is_anchor[node] {
+                continue;
+            }
             if graph[node].is_empty() {
                 continue;
             }
@@ -237,32 +288,35 @@ where
         return Ok(0);
     }
 
-    // 6. Collect clusters
+    // 7. Collect the faces that still need an assignment. Existing anchors are
+    //    already assigned and are intentionally left untouched.
     let mut cluster_map: HashMap<usize, Vec<usize>> = HashMap::new();
     for (i, &label) in labels.iter().enumerate() {
-        // if !graph[i].is_empty() {
+        if is_anchor[i] {
+            continue;
+        }
         cluster_map.entry(label).or_default().push(i);
-        // }
     }
     drop(graph);
     drop(labels);
     drop(order);
 
-    // 7. Filter clusters
     const MIN_SAMPLES: usize = t_common::MIN_SAMPLES;
-    let valid_clusters: Vec<_> = cluster_map
-        .into_iter()
-        .filter(|(_, face_indices)| face_indices.len() >= MIN_SAMPLES)
-        .collect();
+    let total_clusters = cluster_map.len();
 
-    let total_clusters = valid_clusters.len();
-
-    // 8. Assign faces to persons
+    // 8. Assign faces to persons. Clusters that grew around an anchor reuse the
+    //    existing person (keeping its name and prior merges); the rest become
+    //    brand-new people.
     let mut total_assigned = 0;
+    let mut next_number = Person::next_default_number()?;
 
-    for (cluster_idx, (_, cluster_face_indices)) in valid_clusters.into_iter().enumerate() {
+    for (cluster_idx, (label, cluster_face_indices)) in cluster_map.into_iter().enumerate() {
         if is_cancelled_fn() {
             return Ok(total_assigned);
+        }
+
+        if cluster_face_indices.len() < MIN_SAMPLES {
+            continue;
         }
 
         progress_fn(ClusterProgress {
@@ -271,8 +325,13 @@ where
             total: total_clusters,
         });
 
-        let person_name = format!("Person {}", cluster_idx + 1);
-        let person_id = Person::create(Some(&person_name))?;
+        let person_id = if let Some(person_id) = label_to_person.get(&label) {
+            *person_id
+        } else {
+            let person_name = format!("Person {}", next_number);
+            next_number += 1;
+            Person::create(Some(&person_name))?
+        };
 
         for face_idx in cluster_face_indices {
             Face::assign_to_person(slim_faces[face_idx].0, person_id)?;

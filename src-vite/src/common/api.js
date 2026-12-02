@@ -2226,6 +2226,27 @@ export async function deletePerson(personId) {
   return null;
 }
 
+// merge one or more people into a target person
+export async function mergePersons(targetId, sourceIds) {
+  try {
+    return await invoke('merge_persons', { targetId, sourceIds });
+  } catch (error) {
+    console.error('Failed to merge persons:', error);
+  }
+  return null;
+}
+
+// rebuild all people from existing faces (discards custom names/merges)
+export async function reclusterFaces(clusterEpsilon) {
+  try {
+    await invoke('recluster_faces', { clusterEpsilon });
+    return true;
+  } catch (error) {
+    console.error('Failed to re-cluster faces:', error);
+  }
+  return false;
+}
+
 // get faces for a file
 export async function getFacesForFile(fileId) {
   try {
